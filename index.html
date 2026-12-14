@@ -80,6 +80,9 @@ function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;","
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function fmt(s){s=Math.max(0,s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+":":"")+String(m).padStart(h?2:1,"0")+":"+String(x).padStart(2,"0")}
 function left(){return Math.round((S.end-Date.now())/1000)}
+function P(i){if(!S.p)S.p=S.q.map(()=>[0,1,2,3]);return S.p[i]}
+function L(i,orig){return "ABCD"[P(i).indexOf(orig)]}
+function remap(i,txt){return txt.replace(/\b([A-D])\b/g,m=>L(i,"ABCD".indexOf(m)))}
 function save(){if(S)store.set("ccarf_cur",S)}
 function scaled(p){return Math.round(p<=.72?100+620*p/.72:720+280*(p-.72)/.28)}
 
@@ -91,12 +94,17 @@ function home(){
   h+=`<button class="big" onclick="intro('full')"><b>Examen completo</b><span class="mut">60 preguntas · 120 minutos · 4 escenarios</span></button>
   <button class="big" onclick="intro('half')"><b>Medio examen</b><span class="mut">30 preguntas · 60 minutos · 2 escenarios</span></button>
   <button class="big" onclick="intro('drill')"><b>Práctica rápida</b><span class="mut">15 preguntas · 30 minutos · 1 escenario al azar</span></button>`;
+  const nSeen=(store.get("ccarf_seen")||[]).length;
+  h+=`<div class="panel"><b>Has visto ${Math.min(nSeen,BANK.length)} de ${BANK.length} preguntas.</b><p class="mut" style="margin:.3em 0 .6em">Cada examen usa primero las preguntas que no has visto, y el orden de las alternativas cambia en cada intento.</p><button class="b" onclick="resetSeen()">Reiniciar preguntas vistas</button></div>`;
   if(hist.length){h+=`<div class="panel"><h2>Tus intentos</h2><table><tr><th>Fecha</th><th>Tipo</th><th>Correctas</th><th>Puntaje</th></tr>`;
     hist.slice().reverse().forEach(r=>h+=`<tr><td>${r.date}</td><td>${r.kind}</td><td>${r.ok}/${r.n} (${r.pct}%)</td><td class="${r.sc>=720?"pass":"fail"}"><b>${r.sc}</b></td></tr>`);
     h+=`</table><p class="mut">El puntaje escalado es una estimación: Anthropic no publica cómo convierte el puntaje bruto. Aquí se asume que 720 equivale a 72% de respuestas correctas. Para ir seguro, apunta a 85% o más.</p></div>`}
   h+=`<p class="mut">Tu progreso se guarda en este navegador. Si cierras la página, puedes continuar donde te quedaste; el reloj sigue corriendo, como en el examen real.</p></div>`;
   app.innerHTML=h;scrollTo(0,0)}
 
+function resetSeen(){const d=document.createElement("div");d.className="modal";
+  d.innerHTML=`<div class="panel"><h2>¿Reiniciar preguntas vistas?</h2><p>Todas las preguntas volverán a contar como nuevas. Tu historial de puntajes no se borra.</p><div class="grp" style="justify-content:flex-end"><button class="b" id="no">Cancelar</button><button class="b pri" id="yes">Reiniciar</button></div></div>`;
+  document.body.appendChild(d);d.querySelector("#no").onclick=()=>d.remove();d.querySelector("#yes").onclick=()=>{store.del("ccarf_seen");d.remove();home()}}
 const KIND={full:{n:4,per:15,min:120,label:"Completo"},half:{n:2,per:15,min:60,label:"Medio"},drill:{n:1,per:15,min:30,label:"Práctica"}};
 function intro(k){
   const K=KIND[k];
@@ -109,8 +117,11 @@ function intro(k){
 
 function start(k){
   const K=KIND[k];const scen=shuffle(Object.keys(SCEN)).slice(0,K.n);let q=[];
-  scen.forEach(s=>{q=q.concat(shuffle(BANK.filter(x=>x.s===s)).slice(0,K.per).map(x=>x.id))});
-  S={kind:k,q,a:q.map(()=>[]),f:q.map(()=>false),i:0,end:Date.now()+K.min*60000,start:Date.now(),done:false};
+  const seen=new Set(store.get("ccarf_seen")||[]);
+  scen.forEach(s=>{const pool=BANK.filter(x=>x.s===s);const fresh=shuffle(pool.filter(x=>!seen.has(x.id))),old=shuffle(pool.filter(x=>seen.has(x.id)));
+    q=q.concat(fresh.concat(old).slice(0,K.per).map(x=>x.id))});
+  q.forEach(id=>seen.add(id));store.set("ccarf_seen",[...seen]);
+  S={kind:k,q,p:q.map(()=>shuffle([0,1,2,3])),a:q.map(()=>[]),f:q.map(()=>false),i:0,end:Date.now()+K.min*60000,start:Date.now(),done:false};
   warned={};save();item()}
 function resume(){S=store.get("ccarf_cur");warned={};if(left()<=0){finish(true);return}item()}
 function stop(){clearInterval(tick);tick=null}
@@ -127,13 +138,13 @@ function item(){
   let h=topbar()+`<div class="sub"><span>Question ${S.i+1} of ${n}</span><span>${S.a.filter(x=>x.length).length} answered</span></div><div class="main">
   <details class="panel scen" ${prevS!==q.s?"open":""}><summary>Scenario: ${esc(q.s)}</summary><p>${esc(SCEN[q.s])}</p></details>
   <div class="panel"><p class="stem">${esc(q.q.replace(/\s*\(Select TWO\)\s*$/,""))}</p><div class="ins">${multi?"Select TWO.":"Select ONE."}</div>`;
-  q.o.forEach((o,j)=>h+=`<button class="opt ${multi?"multi":""} ${sel.includes(j)?"sel":""}" onclick="pick(${j})"><span class="box"></span><span><span class="l">${"ABCD"[j]}.</span> ${esc(o)}</span></button>`);
+  P(S.i).forEach((j,pos)=>h+=`<button class="opt ${multi?"multi":""} ${sel.includes(j)?"sel":""}" data-j="${j}" onclick="pick(${j})"><span class="box"></span><span><span class="l">${"ABCD"[pos]}.</span> ${esc(q.o[j])}</span></button>`);
   h+=`</div></div><div class="bot"><div class="grp"><button class="b" onclick="go(-1)" ${S.i===0?"disabled":""}>‹ Previous</button><button class="b ${S.f[S.i]?"flagon":""}" onclick="flag()">⚑ <span class="hide-s">${S.f[S.i]?"Flagged":"Flag for Review"}</span></button></div>
   <div class="grp"><button class="b" onclick="review()">Review</button>${S.i<n-1?`<button class="b pri" onclick="go(1)">Next ›</button>`:`<button class="b pri" onclick="review()">Finish ›</button>`}</div></div>`;
   app.innerHTML=h;scrollTo(0,0);runClock()}
 function pick(j){const q=BANK[S.q[S.i]];let a=S.a[S.i];
   if(q.m){a=a.includes(j)?a.filter(x=>x!==j):a.concat(j);if(a.length>2)a=a.slice(1)}else a=[j];
-  S.a[S.i]=a;save();document.querySelectorAll(".opt").forEach((b,k)=>b.classList.toggle("sel",a.includes(k)));
+  S.a[S.i]=a;save();document.querySelectorAll(".opt").forEach(b=>b.classList.toggle("sel",a.includes(+b.dataset.j)));
   document.querySelector(".sub span:last-child").textContent=S.a.filter(x=>x.length).length+" answered"}
 function go(d){S.i=Math.min(S.q.length-1,Math.max(0,S.i+d));save();item()}
 function flag(){S.f[S.i]=!S.f[S.i];save();item()}
@@ -183,8 +194,8 @@ function answers(onlyBad){
   let h=`<div class="top"><span class="t">Answer Review</span></div><div class="main">`;let shown=0;
   S.q.forEach((id,i)=>{const q=BANK[id],c=q.m?q.a:[q.a],a=S.a[i],r=a.length===c.length&&c.every(x=>a.includes(x));if(onlyBad&&r)return;shown++;
     h+=`<div class="panel"><div class="mut">Question ${i+1} · ${esc(q.s)} · ${q.d}</div><p class="stem">${esc(q.q)}</p>`;
-    q.o.forEach((o,j)=>h+=`<div class="opt ${c.includes(j)?"ok":(a.includes(j)?"bad":"")}" style="cursor:default"><span><span class="l">${"ABCD"[j]}.</span> ${esc(o)}</span></div>`);
-    h+=`<div class="ex ${r?"ok":"bad"}"><b>${r?"✓ Correcta":(a.length?"✗ Incorrecta":"✗ Sin responder")} · respuesta: ${c.map(x=>"ABCD"[x]).join(" y ")}</b><br>${esc(q.e)}<br><b>📌 ${esc(q.p)}</b></div></div>`});
+    P(i).forEach((j,pos)=>h+=`<div class="opt ${c.includes(j)?"ok":(a.includes(j)?"bad":"")}" style="cursor:default"><span><span class="l">${"ABCD"[pos]}.</span> ${esc(q.o[j])}</span></div>`);
+    h+=`<div class="ex ${r?"ok":"bad"}"><b>${r?"✓ Correcta":(a.length?"✗ Incorrecta":"✗ Sin responder")} · respuesta: ${c.map(x=>L(i,x)).sort().join(" y ")}</b><br>${esc(remap(i,q.e))}<br><b>📌 ${esc(q.p)}</b></div></div>`});
   if(!shown)h+=`<div class="panel">¡Sin errores! 🎯</div>`;
   h+=`<button class="b pri" style="width:100%;padding:13px" onclick="report()">‹ Volver al reporte</button></div>`;
   app.innerHTML=h;scrollTo(0,0)}
